@@ -151,7 +151,7 @@ pkg install -y \
   python python-pip git curl wget openssh nmap perl php \
   clang make cmake ninja binutils pkg-config rust autoconf automake libtool \
   libxml2 libxslt libiconv libffi libjpeg-turbo libcrypt openssl libcurl \
-  libssh c-ares \
+  libssh c-ares desktop-file-utils \
   >>"$LOGFILE" 2>&1 || true
 termux-setup-storage 2>/dev/null || true
 
@@ -232,10 +232,17 @@ build_from_source https://github.com/vanhauser-thc/thc-hydra.git thc-hydra \
 build_from_source https://github.com/openwall/john.git john \
   'cd src && ./configure && make -j"$(nproc)"' ../john/run/john
 
-# aircrack-ng: best-effort. Note: packet capture/injection (monitor mode)
-# requires root and a compatible adapter and will not work on stock Android.
-say "Attempting aircrack-ng (best-effort)..."
-install_pkg aircrack-ng
+# aircrack-ng: optional. Packet capture/injection (monitor mode) requires
+# root and a compatible adapter, so it is not functional on stock Android.
+# Treat an unavailable package as a skip, not a failure.
+say "Checking aircrack-ng (optional; monitor mode needs root)..."
+if dpkg -s aircrack-ng >/dev/null 2>&1; then
+  skip "aircrack-ng already installed"
+elif pkg install -y aircrack-ng >>"$LOGFILE" 2>&1; then
+  ok "aircrack-ng (pkg)"
+else
+  skip "aircrack-ng not in repos (needs tur-hacking/root; monitor mode won't work on stock Android)"
+fi
 
 # -------------------------------------------------------------------
 echo
