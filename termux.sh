@@ -3,19 +3,27 @@
 # Awesome OSINT Arsenal — Termux (Android) installer
 # Optimized for ARM64/ARM environments.
 #
-# Key fixes vs. previous version:
-#  - Compiled Python libs (lxml, numpy, pandas, cryptography, pillow)
-#    are installed as PREBUILT Termux packages via `pkg`, instead of
-#    being rebuilt from source by pip (which failed: missing libxml2/
-#    libxslt headers, and the meson->ninja->cmake chain for numpy/pandas).
-#  - pip is pointed at the TUR PyPI index as an extra index, so any
-#    remaining compiled wheels are pulled prebuilt instead of compiled.
-#  - Tools that are NOT on PyPI (blackbird, gitrecon, metagoofil) are
-#    installed via git clone, not `pip install` (which gave
-#    "No matching distribution found").
-#  - hydra / john / aircrack-ng are not in the main Termux repo; they
-#    live in TUR's `tur-hacking` component (on-device build), which is
-#    subscribed to explicitly here.
+# Fixes in this revision (round 2, from osint-install-errors.log):
+#  - pycares (dep of maigret) failed with "CMake >= 3.5 is required":
+#    cmake was never installed. Added cmake + ninja to the toolchain.
+#  - psutil (dep of Storm-Breaker) failed with "platform android is
+#    not supported": upstream psutil refuses to build on Android.
+#    Installed via the Termux-patched `python-psutil` package instead.
+#  - python-pandas from the TUR mirror has a broken postinstall that
+#    re-builds pandas from source and dies on a re-entrant dpkg call
+#    ("Permission denied"). Dropped that package; pandas (needed by
+#    sherlock) is built with --no-build-isolation against the PREBUILT
+#    Termux numpy, so numpy is not recompiled.
+#  - aircrack-ng / hydra / john are not in the enabled repos
+#    (tur-hacking is not served by every TUR mirror). hydra and john
+#    are now compiled from source; aircrack-ng is best-effort with a
+#    note (monitor mode needs root and does not work on stock Android).
+#
+# Earlier-round fixes kept:
+#  - lxml/numpy/cryptography/pillow/greenlet installed as prebuilt
+#    Termux packages (pkg), not rebuilt from source by pip.
+#  - pip pointed at the TUR PyPI index for prebuilt ARM wheels.
+#  - blackbird / gitrecon / metagoofil installed via git (not on PyPI).
 # ===================================================================
 set -uo pipefail
 
@@ -50,6 +58,15 @@ fail() {
   echo "FAIL: $*" >>"$LOGFILE"
 }
 
+# Termux package operations must NOT run as root: the app-private files
+# under /data/data/com.termux are not executable by root, which yields
+# confusing "Permission denied" errors mid-install.
+if [ "$(id -u)" = "0" ]; then
+  echo -e "${RED}[✗]${NC} Do not run this installer as root (no sudo / tsu)."
+  echo "    Run it as the normal Termux user."
+  exit 1
+fi
+
 install_pkg() {
   local p="$1"
   if dpkg -s "$p" >/dev/null 2>&1; then
@@ -61,14 +78,14 @@ install_pkg() {
 
 install_pip() {
   local p="$1"
-  # pip module name can differ from the dist name; test import-safe name too
   if pip show "$p" >/dev/null 2>&1; then
     skip "$p (pip) already installed"
     return
   fi
-  # --extra-index-url pulls prebuilt ARM wheels from TUR when a sdist
-  # would otherwise force an on-device compile (lxml, curl-cffi, ...).
-  if pip install --break-system-packages --extra-index-url "$TUR_PYPI" "$p" >>"$LOGFILE" 2>&1; then
+  # --prefer-binary + the TUR index pull prebuilt ARM wheels instead of
+  # compiling on-device (lxml, curl-cffi, cmake, ninja, ...).
+  if pip install --break-system-packages --prefer-binary \
+       --extra-index-url "$TUR_PYPI" "$p" >>"$LOGFILE" 2>&1; then
     ok "$p (pip)"
   else
     fail "$p (pip)"
@@ -90,12 +107,35 @@ install_git() {
       return
     fi
   fi
-  # Install Python requirements if the project ships them
   if [ -f "$target/requirements.txt" ]; then
-    pip install --break-system-packages --extra-index-url "$TUR_PYPI" \
+    pip install --break-system-packages --prefer-binary --extra-index-url "$TUR_PYPI" \
       -r "$target/requirements.txt" >>"$LOGFILE" 2>&1 \
       && say "  deps for $dst installed" \
       || say "  ${YLW}warning:${NC} some deps for $dst failed (see log)"
+  fi
+}
+
+# Compile a C project from source into the arsenal dir (hydra, john, ...).
+# Args: repo  dst  "<build commands run inside the clone>"  binary-to-check
+build_from_source() {
+  local repo="$1" dst="$2" build="$3" check="$4"
+  mkdir -p "$ARSENAL_DIR"
+  local target="$ARSENAL_DIR/$dst"
+  if command -v "$check" >/dev/null 2>&1 || [ -x "$target/$check" ]; then
+    skip "$dst already built"
+    return
+  fi
+  if [ ! -d "$target" ]; then
+    if ! GIT_TERMINAL_PROMPT=0 git clone --depth=1 "$repo" "$target" >>"$LOGFILE" 2>&1; then
+      fail "$dst (git clone)"
+      return
+    fi
+  fi
+  say "  compiling $dst (this can take several minutes)..."
+  if ( cd "$target" && eval "$build" ) >>"$LOGFILE" 2>&1; then
+    ok "$dst (source build)"
+  else
+    fail "$dst (source build)"
   fi
 }
 
@@ -104,47 +144,52 @@ say "Updating Termux ecosystem repositories..."
 pkg update -y >/dev/null 2>&1 || true
 
 say "Installing build toolchain & native libraries..."
-# These headers/tools are what pip was missing when it tried to build
-# lxml (libxml2/libxslt) and the numpy/pandas stack (clang/make/cmake...).
+# cmake + ninja are REQUIRED here: without them pip tries to build cmake
+# itself from source (which fails on Termux with 'iconv is required'),
+# and scikit-build packages such as pycares abort with 'CMake is required'.
 pkg install -y \
   python python-pip git curl wget openssh nmap perl php \
-  clang make binutils pkg-config rust \
+  clang make cmake ninja binutils pkg-config rust autoconf automake libtool \
   libxml2 libxslt libiconv libffi libjpeg-turbo libcrypt openssl libcurl \
+  libssh c-ares \
   >>"$LOGFILE" 2>&1 || true
 termux-setup-storage 2>/dev/null || true
 
-# -------------------------------------------------------------------
-say "Subscribing to TUR (Termux User Repository)..."
-# Provides prebuilt python-* wheels and the tur-hacking component below.
+say "Subscribing to TUR (prebuilt Python packages)..."
 install_pkg tur-repo
-
-say "Enabling tur-hacking component (hydra / john / aircrack-ng)..."
-# tur-hacking is NOT subscribed by default; add the component then update.
-TUR_LIST="$PREFIX/etc/apt/sources.list.d/tur.list"
-if [ -f "$TUR_LIST" ] && ! grep -q 'tur-hacking' "$TUR_LIST"; then
-  # Mirror the existing tur line but swap the component to tur-hacking.
-  sed -n '1p' "$TUR_LIST" | sed 's/ tur$/ tur-hacking/' >>"$TUR_LIST" 2>/dev/null || true
-  pkg update -y >>"$LOGFILE" 2>&1 || true
-fi
+pkg update -y >>"$LOGFILE" 2>&1 || true
 
 # -------------------------------------------------------------------
 say "Installing prebuilt Python native libs (avoids on-device compile)..."
-# Installing these via pkg means pip won't try (and fail) to build them.
-install_pkg python-lxml
 install_pkg python-numpy
-install_pkg python-pandas
+install_pkg python-lxml
 install_pkg python-cryptography
 install_pkg python-pillow
 install_pkg python-greenlet
+install_pkg python-psutil   # Termux-patched; upstream psutil won't build on Android
+
+# pandas is needed by sherlock-project. The TUR 'python-pandas' package
+# has a broken postinstall, so build it with pip WITHOUT build isolation
+# so it links against the prebuilt Termux numpy above instead of
+# recompiling numpy/cmake/ninja from scratch.
+if ! pip show pandas >/dev/null 2>&1; then
+  say "Building pandas against prebuilt numpy (slow, one-off)..."
+  pip install --break-system-packages --prefer-binary --extra-index-url "$TUR_PYPI" \
+    "Cython" "meson-python" "versioneer" "ninja" >>"$LOGFILE" 2>&1 || true
+  if pip install --break-system-packages --no-build-isolation --prefer-binary \
+       --extra-index-url "$TUR_PYPI" "pandas<3" >>"$LOGFILE" 2>&1; then
+    ok "pandas (pip)"
+  else
+    fail "pandas (pip)"
+  fi
+else
+  skip "pandas (pip) already installed"
+fi
 
 # -------------------------------------------------------------------
 say "Installing packaged tools..."
 install_pkg exiftool
 install_pkg nmap
-# Hacking tools: on-device build from tur-hacking; slow, may need time.
-install_pkg aircrack-ng
-install_pkg hydra
-install_pkg john
 
 # -------------------------------------------------------------------
 say "Installing PyPI tools..."
@@ -164,8 +209,7 @@ install_pip sublist3r
 install_pip theHarvester
 
 # -------------------------------------------------------------------
-say "Installing git-based tools (not published on PyPI)..."
-# These three failed earlier as `pip install` — they are git projects.
+say "Installing git-based OSINT tools (not published on PyPI)..."
 install_git https://github.com/p1ngul1n0/blackbird.git blackbird
 install_git https://github.com/GONZOsint/gitrecon.git gitrecon
 install_git https://github.com/opsdisk/metagoofil.git metagoofil
@@ -180,6 +224,20 @@ install_git https://github.com/wishihab/userrecon.git userrecon
 install_git https://github.com/htr-tech/zphisher.git zphisher
 
 # -------------------------------------------------------------------
+say "Building security tools from source (not in Termux repos)..."
+# hydra: standard Termux build. configure autodetects openssl/libssh.
+build_from_source https://github.com/vanhauser-thc/thc-hydra.git thc-hydra \
+  './configure --prefix="$PREFIX" && make -j"$(nproc)" && make install' hydra
+# john (jumbo): build in src/, binaries land in run/.
+build_from_source https://github.com/openwall/john.git john \
+  'cd src && ./configure && make -j"$(nproc)"' ../john/run/john
+
+# aircrack-ng: best-effort. Note: packet capture/injection (monitor mode)
+# requires root and a compatible adapter and will not work on stock Android.
+say "Attempting aircrack-ng (best-effort)..."
+install_pkg aircrack-ng
+
+# -------------------------------------------------------------------
 echo
 echo "============================================="
 echo -e "  Installed: ${GRN}$INSTALLED${NC}"
@@ -188,11 +246,14 @@ echo -e "  Failed:    ${RED}$FAILED${NC}"
 echo "============================================="
 if ((FAILED > 0)); then
   echo -e "${RED}Failed tools:${NC} ${FAILED_TOOLS[*]}"
-  echo "Review comprehensive build errors here: $LOGFILE"
-  echo
-  echo -e "${YLW}Note:${NC} if aircrack-ng/hydra/john failed, run 'pkg update' once"
-  echo "more then retry — tur-hacking builds them on-device and the first"
-  echo "repo sync can lag behind the component being added."
+  echo "Full build errors: $LOGFILE"
 fi
+echo
+echo -e "${YLW}Notes:${NC}"
+echo "  - sherlock needs pandas; if pandas failed to build, use maigret"
+echo "    (installed) for the same username-OSINT job."
+echo "  - aircrack-ng monitor/injection mode needs root + a compatible"
+echo "    adapter; it is not functional on a stock (non-rooted) phone."
+echo "  - hydra/john are compiled in $ARSENAL_DIR (john binary: john/run/john)."
 echo
 echo "Tools mapped out to: $ARSENAL_DIR/"
