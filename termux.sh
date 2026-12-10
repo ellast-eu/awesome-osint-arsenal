@@ -151,7 +151,7 @@ pkg install -y \
   python python-pip git curl wget openssh nmap perl php \
   clang make cmake ninja binutils pkg-config rust autoconf automake libtool \
   libxml2 libxslt libiconv libffi libjpeg-turbo libcrypt openssl libcurl \
-  libssh c-ares desktop-file-utils \
+  libssh c-ares \
   >>"$LOGFILE" 2>&1 || true
 termux-setup-storage 2>/dev/null || true
 
@@ -202,7 +202,6 @@ install_pip instaloader
 install_pip maigret
 install_pip sherlock-project
 install_pip shodan
-install_pip snoop
 install_pip snscrape
 install_pip social-analyzer
 install_pip sublist3r

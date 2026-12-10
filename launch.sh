@@ -28,7 +28,6 @@ TOOLS=(
   "People/Username|sherlock|cmd|sherlock|"
   "People/Username|blackbird|git|blackbird|blackbird.py"
   "People/Username|userrecon|git|userrecon|userrecon.sh"
-  "People/Username|snoop|cmd|snoop|"
 
   "Email|holehe|cmd|holehe|"
   "Email|h8mail|cmd|h8mail|"
@@ -36,7 +35,7 @@ TOOLS=(
   "Domain/IP/DNS|dnsrecon|cmd|dnsrecon|"
   "Domain/IP/DNS|dnstwist|cmd|dnstwist|"
   "Domain/IP/DNS|sublist3r|cmd|sublist3r|"
-  "Domain/IP/DNS|theHarvester|cmd|theHarvester|"
+  "Domain/IP/DNS|theHarvester|cmd|theHarvester|theHarvester"
   "Domain/IP/DNS|IPGeoLocation|git|IPGeoLocation|ipgeolocation.py"
 
   "Social/Web/Metadata|social-analyzer|cmd|social-analyzer|"
@@ -56,7 +55,7 @@ TOOLS=(
   "Offensive (authorized use only)|john|path|$ARSENAL_DIR/john/run/john|"
   "Offensive (authorized use only)|aircrack-ng|cmd|aircrack-ng|"
   "Offensive (authorized use only)|fsociety|git|fsociety|fsociety.py"
-  "Offensive (authorized use only)|nexphisher|git|nexphisher|nexphisher.sh"
+  "Offensive (authorized use only)|nexphisher|git|nexphisher|nexphisher"
   "Offensive (authorized use only)|zphisher|git|zphisher|zphisher.sh"
   "Offensive (authorized use only)|Storm-Breaker|git|Storm-Breaker|st.py"
   "Offensive (authorized use only)|PhoneSploit|git|PhoneSploit|phonesploit.py"
@@ -78,14 +77,21 @@ resolve_git_entry() {
   local candidates=(
     "$hint"
     "$dir.sh" "$lname.sh"
-    "$dir.py" "$lname.py" "main.py" "__main__.py" "run.py" "st.py"
+    "$dir.py" "$lname.py"
+    "$dir" "$lname"
+    "main.py" "__main__.py" "run.py" "st.py"
   )
   for f in "${candidates[@]}"; do
     [ -n "$f" ] && [ -f "$RUN_DIR/$f" ] || continue
     case "$f" in
       *.sh) RUN_CMD=(bash "$f") ;;
       *.py) RUN_CMD=("$PYTHON" "$f") ;;
-      *)    RUN_CMD=("./$f") ;;
+      # extension-less launcher (e.g. nexphisher): pick interpreter by shebang
+      *) if head -n1 "$RUN_DIR/$f" 2>/dev/null | grep -qi python; then
+           RUN_CMD=("$PYTHON" "$f")
+         else
+           RUN_CMD=(bash "$f")
+         fi ;;
     esac
     return 0
   done
@@ -106,7 +112,9 @@ resolve_git_entry() {
 tool_available() {
   local kind="$1" target="$2" hint="$3"
   case "$kind" in
-    cmd)  command -v "$target" >/dev/null 2>&1 ;;
+    cmd)  command -v "$target" >/dev/null 2>&1 && return 0
+          # fallback: a pip tool installed as a module but with no PATH script
+          [ -n "$hint" ] && "$PYTHON" -c "import $hint" >/dev/null 2>&1 ;;
     path) local p; p="$(eval echo "$target")"; [ -x "$p" ] ;;
     git)  resolve_git_entry "$target" "$hint" >/dev/null 2>&1 ;;
     *)    return 1 ;;
@@ -118,8 +126,13 @@ run_tool() {
   local kind="$1" target="$2" hint="$3"; shift 3
   case "$kind" in
     cmd)
-      command -v "$target" >/dev/null 2>&1 || { echo -e "${RED}'$target' introuvable. Lance d'abord: bash termux.sh${NC}"; return 1; }
-      "$target" "$@"
+      if command -v "$target" >/dev/null 2>&1; then
+        "$target" "$@"
+      elif [ -n "$hint" ] && "$PYTHON" -c "import $hint" >/dev/null 2>&1; then
+        "$PYTHON" -m "$hint" "$@"
+      else
+        echo -e "${RED}'$target' introuvable. Lance d'abord: bash termux.sh${NC}"; return 1
+      fi
       ;;
     path)
       local p; p="$(eval echo "$target")"
