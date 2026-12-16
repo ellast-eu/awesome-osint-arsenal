@@ -60,7 +60,14 @@ sudo bash labs.sh         # 🎓 Vulnerable apps for practice (DVWA, Juice Shop,
 
 ```bash
 bash termux.sh            # 📱 Android (Termux subset, no sudo needed)
+bash launch.sh            # 🚀 Single entry point — menu to run installed tools
 ```
+
+> **Tip (Termux):** after `termux.sh`, `launch.sh` is your one door into
+> every installed tool. `bash launch.sh` opens an interactive menu that
+> shows what is installed and runs your pick; `bash launch.sh maigret <user>`
+> jumps straight to a tool. For a short command, add
+> `alias osint='bash ~/awesome-osint-arsenal/launch.sh'` to your `~/.bashrc`.
 
 > Works on **Kali, Debian, Ubuntu, Parrot, Mint, Pop!_OS** (best — `apt`)
 > Partial on **Arch / Manjaro / Fedora / RHEL** (auto-detected, falls back to git/pip/go)
@@ -271,6 +278,7 @@ sudo bash install.sh
 | `hardware.sh` | binwalk, hackrf, openocd, GNU Radio, gqrx, … | RF / IoT / firmware research |
 | `labs.sh` | DVWA, Juice Shop, WebGoat (Docker) | Local practice labs |
 | `termux.sh` | Android-compatible subset | Phone-based recon |
+| `launch.sh` | Interactive launcher for installed tools | Single entry point (Termux & Linux) |
 
 ### Other Linux distros
 
